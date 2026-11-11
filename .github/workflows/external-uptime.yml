@@ -1,0 +1,47 @@
+name: external-uptime
+on:
+  schedule:
+    # Best effort – GitHub may delay or drop scheduled runs under load.
+    - cron: '*/5 * * * *' # Check interval – change here.
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: external-uptime
+  cancel-in-progress: false
+jobs:
+  uptime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate Telegram secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          : "${TELEGRAM_BOT_TOKEN:?Missing repo secret TELEGRAM_BOT_TOKEN}"
+          : "${TELEGRAM_CHAT_ID:?Missing repo secret TELEGRAM_CHAT_ID}"
+      - name: Read previous probe state
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_BRANCH: ${{ github.ref_name }}
+        shell: bash
+        run: python3 scripts/ops/uptime-history.py
+      - name: Probe availability
+        id: probe
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PREVIOUS_STATE: ${{ steps.previous.outputs.state }}
+          LAST_ALERT_AT: ${{ steps.previous.outputs.last_alert_at }}
+        run: bash scripts/ops/uptime-check.sh --previous-state "$PREVIOUS_STATE" --last-alert-at "$LAST_ALERT_AT"
+      - name: Outage notification sent
+        if: ${{ always() && steps.probe.outputs.alert_sent == 'true' }}
+        run: echo "Outage notification delivered"
