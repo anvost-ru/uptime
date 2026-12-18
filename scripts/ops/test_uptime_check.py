@@ -14,6 +14,7 @@ class UptimeCheckTest(unittest.TestCase):
             directory = Path(root)
             commands = {
                 'curl': '''#!/bin/bash
+if [[ "$MODE" == curl-* ]]; then exit "${MODE#curl-}"; fi
 if [[ "$*" == *'%{certs}'* ]]; then echo certificate; exit 0; fi
 if [[ "$MODE" == down ]]; then exit 6; fi
 while (($#)); do
@@ -47,6 +48,18 @@ if [[ "$MODE" == http-error ]]; then printf 503; else printf 200; fi
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout.count('sleep 30'), 1)
         self.assertIn('🔴 Внешняя доступность', result.stdout)
+
+    def test_transport_failures_are_distinct_from_invalid_certificate(self):
+        for code, reason in [(6, "DNS"), (7, "TCP"), (28, "таймаут"),
+                             (35, "TLS handshake"), (60, "проверка сертификата")]:
+            with self.subTest(code=code):
+                result = self.run_probe(f'curl-{code}')
+                self.assertEqual(result.returncode, 1)
+                alert = result.stdout.partition("Telegram message:")[2]
+                self.assertIn("GitHub", alert)
+                self.assertIn(f"{reason} (curl {code})", alert)
+                if code != 60:
+                    self.assertNotIn("сертификат", alert)
 
     def test_failure_transition_and_hourly_reminder(self):
         for previous, timestamp, sends in [

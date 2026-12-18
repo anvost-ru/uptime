@@ -56,12 +56,28 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 problems=()
+transport_error() {
+	local reason
+	case "$1" in
+	5|6) reason=DNS ;;
+	7) reason=TCP ;;
+	28) reason=таймаут ;;
+	35) reason="TLS handshake" ;;
+	60) reason="проверка сертификата" ;;
+	77) reason="локальное хранилище CA" ;;
+	*) reason="ошибка запроса" ;;
+	esac
+	printf '%s (curl %s)' "$reason" "$1"
+}
 probe_http() {
 	local path=$1 status
-	if ! status=$(curl --silent --show-error --connect-timeout 10 --max-time 15 \
-		--dump-header "$work/headers" --output /dev/null --write-out '%{http_code}' "https://$host$path" 2>"$work/curl-error"); then
-		problems+=("HTTPS $path: ошибка соединения или таймаут 15 с")
-	elif [[ "$status" != 200 ]]; then
+	status=$(curl --silent --show-error --connect-timeout 10 --max-time 15 \
+		--user-agent "Anvost-Uptime/GitHub" \
+		--dump-header "$work/headers" --output /dev/null --write-out '%{http_code}' "https://$host$path" 2>"$work/curl-error") || {
+		problems+=("HTTPS $path: $(transport_error "$?")")
+		return
+	}
+	if [[ "$status" != 200 ]]; then
 		problems+=("HTTPS $path: HTTP $status, ожидался 200")
 	elif [[ "$path" != / ]] && ! tr -d '\r' <"$work/headers" | grep -Eiq '^X-Anvost-Reference-Route:[[:blank:]]*go[[:blank:]]*$'; then
 		problems+=("HTTPS $path: отсутствует X-Anvost-Reference-Route: go")
@@ -71,10 +87,12 @@ probe_http() {
 }
 probe_tls() {
 	# curl bounds the TLS handshake on Linux and macOS without GNU timeout.
-	if ! curl --silent --show-error --connect-timeout 10 --max-time 15 \
-		--output /dev/null --write-out '%{certs}' "https://$host/" >"$work/certs" 2>"$work/tls-error"; then
-		problems+=("TLS: не удалось получить проверенный сертификат")
-	elif ! openssl x509 -in "$work/certs" -noout -checkend 604800 >/dev/null 2>&1; then
+	curl --silent --show-error --connect-timeout 10 --max-time 15 \
+		--output /dev/null --write-out '%{certs}' "https://$host/" >"$work/certs" 2>"$work/tls-error" || {
+		problems+=("Проверка срока TLS: $(transport_error "$?")")
+		return
+	}
+	if ! openssl x509 -in "$work/certs" -noout -checkend 604800 >/dev/null 2>&1; then
 		problems+=("TLS: сертификат истекает через 7 дней или раньше либо не читается")
 	else
 		echo 'OK TLS: certificate expires in > 7 days'
@@ -117,7 +135,7 @@ if ! probe; then
 		printf 'FAIL:\n'
 		printf '  %s\n' "${problems[@]}"
 		message=$(
-			printf '%s\n🔴 Внешняя доступность: обнаружены проблемы\n' "$host"
+			printf '%s\n🔴 Внешняя доступность: обнаружены проблемы\n' "$host · GitHub"
 			printf '%s\n' "${problems[@]}"
 		)
 		if [[ "$previous" != failed ]] || (($(date +%s) - last_alert >= 3600)); then
@@ -131,5 +149,5 @@ if ! probe; then
 fi
 echo 'OK: all external uptime checks passed'
 if [[ "$previous" == failed ]]; then
-	notify "$(printf '%s\n✅ Внешняя доступность: восстановлено' "$host")"
+	notify "$(printf '%s\n✅ Внешняя доступность: восстановлено' "$host · GitHub")"
 fi
