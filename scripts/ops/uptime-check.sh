@@ -56,6 +56,8 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 problems=()
+agent=Local
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then agent=GitHub; fi
 transport_error() {
 	local reason
 	case "$1" in
@@ -72,7 +74,7 @@ transport_error() {
 probe_http() {
 	local path=$1 status
 	status=$(curl --silent --show-error --connect-timeout 10 --max-time 15 \
-		--user-agent "Anvost-Uptime/GitHub" \
+		--user-agent "Anvost-Uptime/$agent" \
 		--dump-header "$work/headers" --output /dev/null --write-out '%{http_code}' "https://$host$path" 2>"$work/curl-error") || {
 		problems+=("HTTPS $path: $(transport_error "$?")")
 		return

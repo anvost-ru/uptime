@@ -41,3 +41,48 @@ GitHub может задерживать или пропускать scheduled r
 DNS, 7 – подключения TCP, 28 – таймаут, 35 – ошибку согласования TLS,
 60 – ошибку проверки сертификата. Таймаут сам по себе не указывает на
 проблему сертификата. Время между алертами не равно длительности простоя.
+
+## Минутная проверка из Yandex Cloud
+
+Приватная Cloud Function, Python 3.12. Локальная проверка без отправки –
+`python3 -B scripts/ops/yandex/index.py`. Для установки из корня репозитория
+выберите каталог Anvost в yc. Подготовьте отдельный закрытый бакет BUCKET
+с объектом state.json, содержащим `{}` (только при первом запуске).
+Сервисному аккаунту SA нужны запись и чтение в этом бакете, чтение секрета
+SECRET в Lockbox с ключами TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID.
+Аккаунту TIMER нужна роль functions.functionInvoker для этой функции.
+Не давайте публичный доступ к функции или к бакету.
+
+```bash
+yc serverless function create --name anvost-uptime
+deploy_probe() {
+  yc serverless function version create --function-name anvost-uptime \
+    --runtime python312 --entrypoint index.handler --source-path scripts/ops/yandex \
+    --service-account-id "$SA" --memory 128MB --execution-timeout 45s \
+    --concurrency 1 --environment "DRY_RUN=$1" \
+    --mount "type=object-storage,mount-point=uptime,bucket=$BUCKET,mode=rw" \
+    --secret "id=$SECRET,key=TELEGRAM_BOT_TOKEN,environment-variable=TELEGRAM_BOT_TOKEN" \
+    --secret "id=$SECRET,key=TELEGRAM_CHAT_ID,environment-variable=TELEGRAM_CHAT_ID"
+}
+deploy_probe 1
+yc serverless function invoke anvost-uptime
+```
+
+После успешной проверки (`{"problems":[]}`) включите рабочую версию и один таймер.
+
+```bash
+deploy_probe 0
+yc serverless trigger create timer --name anvost-uptime-minute \
+  --cron-expression '* * * * ? *' --invoke-function-name anvost-uptime \
+  --invoke-function-service-account-id "$TIMER"
+```
+
+Проверьте две последовательные записи checked в бакете и запросы с User-Agent
+Anvost-Uptime/Yandex в nginx. В мониторинге Cloud Functions настройте отдельное
+оповещение об ошибках выполнения и об отсутствии вызовов за 5 минут, включая
+отсутствие данных. Для остановки отключите триггер. Сохраните бакет при обновлении.
+
+Две ошибки подряд за 150 секунд подтверждают сбой. Напоминания идут раз в час,
+восстановление – после первого успеха. Храним время доставленного алерта.
+Повторный вызов в течение 30 секунд после завершённой проверки не меняет состояние.
+Одновременные вызовы могут дублировать уведомления – не запускайте второй таймер.
