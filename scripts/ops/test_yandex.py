@@ -41,6 +41,31 @@ class TimerTest(unittest.TestCase):
             self.assertEqual(notify.call_count, 4)
             self.assertIn("восстановлена", notify.call_args.args[0])
 
+    def test_healthy_checkpoint_and_transient_failure(self):
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(index, "STATE", Path(root) / "state.json"), \
+                patch.dict(index.os.environ, DRY_RUN="0"), \
+                patch.object(index, "notify") as notify, \
+                patch.object(index, "check", return_value=[]) as check, \
+                patch.object(index.time, "time") as clock:
+            index.STATE.write_text("{}")
+
+            def tick(now):
+                clock.return_value = now
+                index.handler({}, None)
+                return json.loads(index.STATE.read_text())
+
+            self.assertEqual(tick(10000)["checked"], 10000)
+            self.assertEqual(tick(10540)["checked"], 10000)
+            self.assertEqual(tick(10600)["checked"], 10600)
+            check.return_value = ["timeout"]
+            self.assertTrue(tick(10660)["failed"])
+            check.return_value = []
+            self.assertEqual(tick(10720), dict(checked=10720, failed=False, alert=0))
+            check.return_value = ["timeout"]
+            tick(10780)
+            notify.assert_not_called()
+
     def test_api_must_be_go(self):
         with patch.object(index.http.client, "HTTPSConnection") as factory:
             conn = factory.return_value
