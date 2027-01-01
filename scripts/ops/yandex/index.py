@@ -84,6 +84,9 @@ def handler(event, context):
     elif last:
         notify("✅ Внешняя доступность восстановлена")
         last = 0
+    elif not state.get("failed") and now - state.get("checked", 0) < 600:
+        # Keep a periodic checkpoint without rewriting healthy state every minute.
+        return {"problems": problems}
     STATE.write_text(json.dumps(dict(checked=now, alert=last, failed=bool(problems))))
     return {"problems": problems}
 
